@@ -96,6 +96,53 @@ init_environment() {
     info "包管理器: $PKG_MANAGER"
 }
 
+# ============ 图形桌面环境检测 ============
+
+# 输入法、终端等图形组件只有在存在图形会话时才有意义。
+# 依次检查 XDG 会话变量、WAYLAND_DISPLAY、DISPLAY、X11/Wayland socket、
+# 显示管理器/桌面会话进程，以及常见桌面环境命令。
+has_desktop_session() {
+    if [[ -n "${XDG_CURRENT_DESKTOP:-${XDG_SESSION_DESKTOP:-${DESKTOP_SESSION:-}}}" || \
+          -n "${WAYLAND_DISPLAY:-}" || -n "${DISPLAY:-}" ]]; then
+        return 0
+    fi
+
+    local socket
+    for socket in /run/user/"$(id -u)"/wayland-0 /tmp/.X11-unix/X0; do
+        if [[ -S "$socket" ]]; then
+            return 0
+        fi
+    done
+
+    # systemd 会话/图形服务，或已启动的桌面组件。
+    if command -v loginctl >/dev/null 2>&1; then
+        local sessions session_type
+        sessions=$(loginctl list-sessions --no-legend 2>/dev/null | awk '{print $1}')
+        for session in $sessions; do
+            session_type=$(loginctl show-session "$session" -p Type --value 2>/dev/null)
+            case "$session_type" in
+                x11|wayland|mir) return 0 ;;
+            esac
+        done
+    fi
+
+    local proc
+    for proc in Xorg Xwayland gdm-Xorg gdm-wayland-session sddm greetty lightdm xfce4-session gnome-shell plasmashell; do
+        if pgrep -x "$proc" >/dev/null 2>&1; then
+            return 0
+        fi
+    done
+
+    local cmd
+    for cmd in gnome-shell plasmashell xfce4-session startxfce4 mate-session cinnamon-session; do
+        if command -v "$cmd" >/dev/null 2>&1; then
+            return 0
+        fi
+    done
+
+    return 1
+}
+
 # ============ 临时目录统一清理 ============
 
 # 函数内把 mktemp 目录加入数组，脚本退出时统一删除。
@@ -200,7 +247,7 @@ pkg_name() {
         dnf:fzf)     echo "fzf" ;;
         dnf:btop)    echo "btop" ;;
         pacman:7z)   echo "p7zip" ;;
-        pacman:unar) echo "unar" ;;
+        pacman:unar) echo "unarchiver" ;;
         pacman:fd)   echo "fd" ;;
         pacman:bat)  echo "bat" ;;
         pacman:rg)   echo "ripgrep" ;;
@@ -230,7 +277,45 @@ pkg_name() {
     esac
 }
 
-# ============ sudo 检查 ============
+# ============ sudo 检查与代理继承 ============
+
+# sudo 默认启用 env_reset，会清掉 http_proxy/https_proxy 等变量，
+# 导致 sudo apt/curl/git 等命令不走代理。这里在 /etc/sudoers.d/ 下写
+# 独立配置文件保留代理变量，不改动主 sudoers 文件，并用 visudo -c 校验。
+SUDO_PROXY_SUDOERS_FILE="/etc/sudoers.d/99-scripts-toolbox-proxy"
+SUDO_PROXY_ENV_VARS="http_proxy https_proxy HTTP_PROXY HTTPS_PROXY all_proxy ALL_PROXY no_proxy NO_PROXY"
+
+configure_sudo_proxy() {
+    command -v sudo >/dev/null 2>&1 || return 0
+
+    local line="Defaults env_keep += \"$SUDO_PROXY_ENV_VARS\""
+
+    # 已配置且内容一致时直接跳过，保证幂等。
+    if [[ "$(sudo cat "$SUDO_PROXY_SUDOERS_FILE" 2>/dev/null || true)" == "$line" ]]; then
+        return 0
+    fi
+
+    local tmp
+    tmp=$(mktemp) || return 0
+    printf '%s\n' "$line" > "$tmp"
+    chmod 644 "$tmp"
+
+    if command -v visudo >/dev/null 2>&1; then
+        if ! sudo visudo -cf "$tmp" >/dev/null 2>&1; then
+            warn "sudoers 代理配置语法校验失败，跳过写入 $SUDO_PROXY_SUDOERS_FILE"
+            rm -f "$tmp"
+            return 0
+        fi
+    fi
+
+    sudo mkdir -p "$(dirname "$SUDO_PROXY_SUDOERS_FILE")" 2>/dev/null || true
+    if sudo install -m 0440 "$tmp" "$SUDO_PROXY_SUDOERS_FILE" 2>/dev/null; then
+        info "已配置 sudo 继承代理环境变量：$SUDO_PROXY_SUDOERS_FILE"
+    else
+        warn "写入 $SUDO_PROXY_SUDOERS_FILE 失败，sudo 可能无法继承代理"
+    fi
+    rm -f "$tmp"
+}
 
 check_sudo() {
     if ! sudo -n true 2>/dev/null; then
@@ -242,9 +327,24 @@ check_sudo() {
         fi
     fi
     info "sudo 权限正常"
+    # 在后续包安装/系统配置前让 sudo 继承当前环境的代理变量。
+    configure_sudo_proxy
 }
 
 # ============ 通用工具函数 ============
+
+# 返回已安装的 oh-my-zsh 根目录；未安装时返回空。
+# 同时识别用户级 ~/.oh-my-zsh、环境变量 $ZSH、发行版系统包位置
+# （如 CachyOS/Arch 的 /usr/share/oh-my-zsh）。
+ohmyzsh_root() {
+    if [[ -n "${ZSH:-}" && -d "$ZSH" ]]; then
+        printf '%s\n' "$ZSH"
+    elif [[ -d "$HOME/.oh-my-zsh" ]]; then
+        printf '%s\n' "$HOME/.oh-my-zsh"
+    elif [[ -d /usr/share/oh-my-zsh ]]; then
+        printf '%s\n' /usr/share/oh-my-zsh
+    fi
+}
 
 github_download() {
     local url="$1"
@@ -363,6 +463,55 @@ show_checkbox() {
     done
 
     printf '%s\n' "${result[@]}"
+}
+
+# ============ 初始化任务幂等性 ============
+
+# 每个初始化任务成功后写一个标记文件，重跑时自动跳过。
+# FORCE=1 时忽略标记强制重新初始化（用于重置配置）。
+INIT_MARK_DIR="${INIT_MARK_DIR:-$HOME/.config/scripts-toolbox/initialized}"
+
+task_mark_file() {
+    printf '%s/%s' "$INIT_MARK_DIR" "$1"
+}
+
+is_task_done() {
+    [[ -f "$(task_mark_file "$1")" ]]
+}
+
+mark_task_done() {
+    mkdir -p "$INIT_MARK_DIR" 2>/dev/null || true
+    printf '%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" > "$(task_mark_file "$1")"
+}
+
+# 统一的初始化任务调度：幂等检查 + 执行 + 写标记。
+# 参数：$1=任务名 $2=任务描述（可选）。
+# 对应的 init_<任务名> 函数须已定义。
+run_init_task_core() {
+    local task="$1" desc="${2:-$1}"
+    local func_name="init_${task}"
+
+    if ! declare -f "$func_name" >/dev/null 2>&1; then
+        error "未知的初始化任务: $task"
+        return 1
+    fi
+
+    if [[ "${FORCE:-0}" != "1" ]] && is_task_done "$task"; then
+        info "$desc 已完成，跳过（需重跑请用 FORCE=1）"
+        return 0
+    fi
+
+    step "$desc"
+    if "$func_name"; then
+        if [[ "${FORCE:-0}" == "1" ]]; then
+            info "$desc 已强制重新初始化"
+        fi
+        mark_task_done "$task"
+        return 0
+    else
+        error "$desc 执行失败，未写入完成标记"
+        return 1
+    fi
 }
 
 # ============ 参数模式公共逻辑 ============

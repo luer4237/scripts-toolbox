@@ -92,8 +92,10 @@ install_zsh() {
 # --- ohmyzsh ---
 
 install_ohmyzsh() {
-    if [[ -d "$HOME/.oh-my-zsh" ]]; then
-        info "ohmyzsh 已安装，跳过"
+    local root
+    root=$(ohmyzsh_root)
+    if [[ -n "$root" ]]; then
+        info "ohmyzsh 已安装（$root），跳过"
         return 0
     fi
     if ! command -v zsh >/dev/null 2>&1; then
@@ -114,20 +116,35 @@ install_ohmyzsh() {
 install_zsh_plugin() {
     local plugin_name="$1"
     local repo_url="$2"
-    local dest="$HOME/.oh-my-zsh/custom/plugins/$plugin_name"
+    local root
+    root=$(ohmyzsh_root)
 
+    if [[ -z "$root" ]]; then
+        warn "未检测到 ohmyzsh，将先安装 ohmyzsh"
+        install_ohmyzsh
+        root=$(ohmyzsh_root)
+        [[ -n "$root" ]] || { error "ohmyzsh 安装后仍找不到目录"; return 1; }
+    fi
+
+    local dest="$root/custom/plugins/$plugin_name"
     if [[ -d "$dest" ]]; then
         info "$plugin_name 已安装，跳过"
         return 0
     fi
 
-    if [[ ! -d "$HOME/.oh-my-zsh" ]]; then
-        warn "未检测到 ohmyzsh，将先安装 ohmyzsh"
-        install_ohmyzsh
+    local plugins_dir="$root/custom/plugins"
+    if [[ ! -d "$plugins_dir" ]]; then
+        if ! mkdir -p "$plugins_dir" 2>/dev/null; then
+            sudo mkdir -p "$plugins_dir"
+        fi
     fi
 
-    info "安装 zsh 插件 $plugin_name ..."
-    git clone --depth=1 "$repo_url" "$dest"
+    info "安装 zsh 插件 $plugin_name 到 $dest ..."
+    if [[ -w "$plugins_dir" ]]; then
+        git clone --depth=1 "$repo_url" "$dest"
+    else
+        sudo git clone --depth=1 "$repo_url" "$dest"
+    fi
 }
 
 # 函数名统一用下划线：install_tool 通过 install_${tool//-/_} 查找

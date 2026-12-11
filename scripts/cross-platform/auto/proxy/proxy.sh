@@ -4,6 +4,13 @@
 #
 # proxy
 #   根据当前操作系统和桌面环境的系统代理状态自动同步到当前 shell
+#   Linux 下若 /etc/environment 已配置代理，则跳过同步
+#
+# proxy help
+#   查看使用说明
+#
+# proxy set-env [host] [port] [noproxy]
+#   (Linux) 写入 /etc/environment 系统级代理，自动申请 root 权限
 #
 # proxy <host> [port] [noproxy]
 #   手动设置代理
@@ -73,6 +80,10 @@ proxy_desktop() {
 # ==========================================
 # Get Linux Desktop Proxy
 # ==========================================
+#
+# Linux 下 /etc/environment 的代理配置优先级高于桌面环境。
+# 如果其中已设置 http_proxy/https_proxy/all_proxy 或对应的大写变量，
+# proxy 不再读取桌面代理并覆盖当前 Shell。
 #
 # 根据平台和桌面环境读取代理：
 #
@@ -286,6 +297,43 @@ _desktop_proxy() {
 }
 
 
+_environment_proxy_file() {
+    echo "/etc/environment"
+}
+
+
+_environment_proxy_configured() {
+    [[ "$(_platform_name)" == "Linux" ]] || return 1
+
+    local file
+    file=$(_environment_proxy_file) || return 1
+    [[ -r "$file" ]] || return 1
+
+    local line value
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line="${line#"${line%%[![:space:]]*}"}"
+        [[ -z "$line" || "$line" == \#* ]] && continue
+
+        case "$line" in
+            http_proxy=*|https_proxy=*|all_proxy=*|HTTP_PROXY=*|HTTPS_PROXY=*|ALL_PROXY=*)
+                value="${line#*=}"
+                value="${value#"${value%%[![:space:]]*}"}"
+                value="${value%"${value##*[![:space:]]}"}"
+
+                # 去掉 /etc/environment 中常见的成对单引号或双引号。
+                if [[ "$value" == \"*\" || "$value" == \'*\' ]]; then
+                    value="${value:1:${#value}-2}"
+                fi
+
+                [[ -n "$value" ]] && return 0
+                ;;
+        esac
+    done < "$file"
+
+    return 1
+}
+
+
 # ==========================================
 # Enable Proxy
 # ==========================================
@@ -346,11 +394,168 @@ proxy_status() {
 
 
 # ==========================================
+# Help
+# ==========================================
+
+proxy_help() {
+    cat <<'EOF'
+Cross-platform Proxy Manager
+
+用法:
+  proxy                                  根据系统/桌面代理同步当前 Shell
+  proxy help                             查看本帮助
+  proxy set-env [host] [port] [noproxy]  (Linux) 写入 /etc/environment 系统级代理
+  proxy <host> [port] [noproxy]          手动设置当前 Shell 代理
+  proxy_on [host] [port] [noproxy]       设置当前 Shell 代理
+  proxy_off                              清除当前 Shell 代理
+  proxy_status                           查看当前 Shell 代理
+  proxy_desktop                          查看平台与桌面环境检测结果
+
+默认配置:
+  host    : 127.0.0.1
+  port    : 7890
+  noproxy : localhost,127.0.0.1,::1,.local,.lan
+
+说明:
+  Linux 下如果 /etc/environment 已配置代理，proxy 会优先使用它并跳过桌面代理同步。
+  proxy set-env 会修改 /etc/environment，并通过 sudo 自动申请 root 权限。
+EOF
+}
+
+
+# ==========================================
+# Linux System Environment Proxy
+# ==========================================
+
+_proxy_env_configure_file() {
+    local file="$1"
+    local host="$2"
+    local port="$3"
+    local noproxy="$4"
+    local http="http://${host}:${port}"
+    local socks="socks5://${host}:${port}"
+
+    local -a kept=()
+    local line key
+    if [[ -f "$file" ]]; then
+        while IFS= read -r line || [[ -n "$line" ]]; do
+            key="${line%%=*}"
+            key="${key#"${key%%[![:space:]]*}"}"
+            key="${key%"${key##*[![:space:]]}"}"
+            case "$key" in
+                http_proxy|https_proxy|all_proxy|HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|no_proxy|NO_PROXY)
+                    [[ "$line" == *=* ]] && continue
+                    ;;
+            esac
+            kept+=("$line")
+        done < "$file"
+    fi
+
+    local tmp
+    tmp="${file}.proxy.$$"
+    : > "$tmp" || return 1
+    {
+        if ((${#kept[@]} > 0)); then
+            printf '%s\n' "${kept[@]}"
+        fi
+        printf 'http_proxy="%s"\n' "$http"
+        printf 'https_proxy="%s"\n' "$http"
+        printf 'HTTP_PROXY="%s"\n' "$http"
+        printf 'HTTPS_PROXY="%s"\n' "$http"
+        printf 'all_proxy="%s"\n' "$socks"
+        printf 'ALL_PROXY="%s"\n' "$socks"
+        printf 'no_proxy="%s"\n' "$noproxy"
+        printf 'NO_PROXY="%s"\n' "$noproxy"
+    } > "$tmp" || {
+        rm -f "$tmp"
+        return 1
+    }
+
+    chmod --reference="$file" "$tmp" 2>/dev/null || chmod 644 "$tmp"
+    chown --reference="$file" "$tmp" 2>/dev/null || true
+    mv "$tmp" "$file"
+}
+
+
+proxy_set_env() {
+    local host="${1:-$PROXY_HOST}"
+    local port="${2:-$PROXY_PORT}"
+    local noproxy="${3:-$PROXY_NOPROXY}"
+
+    if [[ "$(_platform_name)" != "Linux" ]]; then
+        echo "⚠️ proxy set-env 仅支持 Linux"
+        return 1
+    fi
+
+    if [[ ! "$port" =~ ^[0-9]+$ ]]; then
+        echo "⚠️ 端口必须是数字: $port"
+        return 1
+    fi
+
+    if ! command -v sudo >/dev/null 2>&1; then
+        echo "⚠️ 未找到 sudo，无法申请 root 权限写入 /etc/environment"
+        return 1
+    fi
+
+    local file="/etc/environment"
+
+    echo "🔐 正在申请 root 权限写入 $file ..."
+    if ! sudo -v; then
+        echo "⚠️ 未获取 root 权限，/etc/environment 未修改"
+        return 1
+    fi
+
+    if ! sudo bash -c "$(declare -f _proxy_env_configure_file); _proxy_env_configure_file '$file' '$host' '$port' '$noproxy'"; then
+        echo "⚠️ 写入 $file 失败"
+        return 1
+    fi
+
+    echo "✅ 系统代理已写入 $file"
+    echo ""
+    echo "HTTP    : http://${host}:${port}"
+    echo "HTTPS   : http://${host}:${port}"
+    echo "SOCKS   : socks5://${host}:${port}"
+    echo "NO_PROXY: $noproxy"
+    echo ""
+    echo "ℹ️ /etc/environment 通常在新登录会话或重启后生效。"
+    read -r -p "是否现在重启使变量生效？[y/N]: " reply
+    case "$reply" in
+        y|Y|yes|YES|Yes)
+            echo "🔄 正在重启系统 ..."
+            sudo reboot
+            ;;
+        *)
+            echo "ℹ️ 已跳过重启；请重新登录或重启后使用系统代理。"
+            ;;
+    esac
+
+    return 0
+}
+
+
+# ==========================================
 # Proxy Gateway
 # ==========================================
 
 proxy() {
+    case "${1-}" in
+        help|-h|--help)
+            proxy_help
+            return 0
+            ;;
+        set-env)
+            shift
+            proxy_set_env "$@"
+            return $?
+            ;;
+    esac
+
     if [[ $# -eq 0 ]]; then
+        if _environment_proxy_configured; then
+            echo "ℹ️ /etc/environment 已配置代理，跳过桌面代理同步"
+            return 0
+        fi
+
         if _desktop_proxy; then
             proxy_on "$DESKTOP_PROXY_HOST" "$DESKTOP_PROXY_PORT" "$DESKTOP_PROXY_NOPROXY"
         else

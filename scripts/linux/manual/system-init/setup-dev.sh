@@ -104,14 +104,7 @@ init_fnm() {
 
 run_dev_task() {
     local task="$1"
-    step "开发环境: ${DEV_TASK_DESC[$task]:-$task}"
-    local func_name="init_${task}"
-    if declare -f "$func_name" >/dev/null 2>&1; then
-        "$func_name"
-    else
-        error "未知的开发环境任务: $task"
-        return 1
-    fi
+    run_init_task_core "$task" "开发环境: ${DEV_TASK_DESC[$task]:-$task}"
 }
 
 list_dev_tasks() {

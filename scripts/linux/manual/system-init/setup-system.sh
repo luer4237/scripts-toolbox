@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 
-# 系统设置脚本：终端外观、系统语言、家目录英文目录
+# 系统设置脚本：系统语言、家目录英文目录、输入法、sudo 代理
 #
 # 用法：
 #   ./setup-system.sh                    交互式选择要执行的任务
-#   ./setup-system.sh terminal locale    直接执行指定任务
-#   ./setup-system.sh terminal,locale    同上，支持逗号分隔
+#   ./setup-system.sh locale home_dirs   直接执行指定任务
+#   ./setup-system.sh locale,home_dirs   同上，支持逗号分隔
 #   ./setup-system.sh --list             列出所有任务
 #   ./setup-system.sh -h                 查看帮助
 #
@@ -21,92 +21,38 @@ source "$SCRIPT_DIR/common.sh"
 # ============ 任务定义 ============
 
 SYSTEM_TASKS=(
-    "terminal" "locale" "home_dirs" "input_method"
+    "locale" "home_dirs" "input_method" "sudo_proxy"
 )
 
 declare -A SYSTEM_TASK_DESC=(
-    [terminal]="终端透明度 80%，字体 JetBrainsMonoNerdFont"
     [locale]="系统语言设置为中文（zh_CN.UTF-8）"
     [home_dirs]="家目录下载等目录名设为英文"
     [input_method]="中文输入法（fcitx5 + Rime 雾凇拼音）"
+    [sudo_proxy]="配置 sudo 自动继承代理环境变量"
 )
 
-# --- 终端透明度与字体 ---
+# --- sudo 代理继承 ---
 
-init_terminal() {
-    info "配置终端：透明度 80%，字体 JetBrainsMono Nerd Font"
+init_sudo_proxy() {
+    info "配置 sudo 自动继承代理环境变量"
 
-    local current_term="${TERM_PROGRAM:-${XDG_CURRENT_DESKTOP:-}}"
-
-    # 尝试 GNOME Terminal
-    if command -v gsettings >/dev/null 2>&1; then
-        # 检查是否有 GNOME Terminal 的 schema
-        if gsettings list-schemas 2>/dev/null | grep -q "org.gnome.Terminal"; then
-            info "检测到 GNOME Terminal，配置中 ..."
-            local profile_list_schema="org.gnome.Terminal.ProfilesList"
-            local profile_schema="org.gnome.Terminal.Legacy.Profile"
-
-            # 获取默认 profile UUID
-            local profile_uuid
-            profile_uuid=$(gsettings get "$profile_list_schema" default 2>/dev/null | tr -d "'")
-
-            if [[ -n "$profile_uuid" ]]; then
-                local profile_path="/org/gnome/terminal/legacy/profiles:/:${profile_uuid}"
-
-                # 设置字体
-                gsettings set "$profile_schema:$profile_path" use-system-font false 2>/dev/null || true
-                gsettings set "$profile_schema:$profile_path" font 'JetBrainsMono Nerd Font 12' 2>/dev/null || true
-
-                # 设置透明度（新版 GNOME Terminal 可能不支持）
-                if gsettings list-keys "$profile_schema:$profile_path" 2>/dev/null | grep -q "use-transparent-background"; then
-                    gsettings set "$profile_schema:$profile_path" use-transparent-background true
-                    gsettings set "$profile_schema:$profile_path" background-transparency-percent 20
-                    info "GNOME Terminal 透明度和字体已设置"
-                else
-                    warn "当前 GNOME Terminal 版本不支持透明度设置，已设置字体"
-                    warn "如需透明度，可使用 Terminator / Tilix / Alacritty / Kitty 等终端"
-                fi
-            else
-                warn "无法获取 GNOME Terminal 默认 profile"
-            fi
-        else
-            warn "未检测到 GNOME Terminal schema"
-        fi
+    if [[ "$(_platform_name 2>/dev/null || echo Linux)" != "Linux" ]]; then
+        warn "当前不是 Linux 系统，跳过 sudo 代理配置"
+        return 0
     fi
 
-    # 尝试 Alacritty
-    local alacritty_config="$HOME/.config/alacritty/alacritty.toml"
-    if [[ -d "$HOME/.config/alacritty" ]] || [[ "$current_term" == "Alacritty" ]]; then
-        info "检测到 Alacritty，写入配置 ..."
-        mkdir -p "$HOME/.config/alacritty"
-        cat > "$alacritty_config" <<'EOF'
-[font.normal]
-family = "JetBrainsMono Nerd Font"
+    command -v sudo >/dev/null 2>&1 || {
+        warn "未检测到 sudo，跳过 sudo 代理配置"
+        return 0
+    }
 
-[window]
-opacity = 0.8
-EOF
-        info "Alacritty 配置已写入 $alacritty_config"
+    if [[ -z "${http_proxy:-}" && -z "${https_proxy:-}" && \
+          -z "${HTTP_PROXY:-}" && -z "${HTTPS_PROXY:-}" && \
+          -z "${all_proxy:-}" && -z "${ALL_PROXY:-}" ]]; then
+        warn "当前环境未检测到代理变量，仍会写入 sudo 保留配置（运行时有代理才会生效）"
     fi
 
-    # 尝试 Kitty
-    local kitty_config="$HOME/.config/kitty/kitty.conf"
-    if [[ -d "$HOME/.config/kitty" ]] || [[ "$current_term" == "kitty" ]]; then
-        info "检测到 Kitty，写入配置 ..."
-        mkdir -p "$HOME/.config/kitty"
-        cat > "$kitty_config" <<'EOF'
-font_family JetBrainsMono Nerd Font
-background_opacity 0.8
-EOF
-        info "Kitty 配置已写入 $kitty_config"
-    fi
-
-    # 如果没有检测到任何终端，给出提示
-    if ! command -v gsettings >/dev/null 2>&1 && [[ ! -d "$HOME/.config/alacritty" ]] && [[ ! -d "$HOME/.config/kitty" ]]; then
-        warn "无法自动检测终端类型，请手动设置透明度和字体"
-        warn "字体名称: JetBrainsMono Nerd Font"
-        warn "透明度: 80%（即 opacity 0.8 或 transparency 20%）"
-    fi
+    configure_sudo_proxy
 }
 
 # --- 系统语言 ---
@@ -145,19 +91,41 @@ init_locale() {
             ;;
     esac
 
-    # 设置系统 locale
-    sudo localectl set-locale LANG=zh_CN.UTF-8 2>/dev/null || {
-        warn "localectl 设置失败，尝试直接写入 /etc/default/locale"
-        echo "LANG=zh_CN.UTF-8" | sudo tee /etc/default/locale >/dev/null
-    }
+    # 设置系统 locale；LANGUAGE 让 KDE/Qt 的界面翻译按中文显示（它们优先读 LANGUAGE）
+    local locale_file="/etc/locale.conf"
+    [[ "$PKG_MANAGER" == "apt" ]] && locale_file="/etc/default/locale"
+
+    if ! sudo localectl set-locale LANG=zh_CN.UTF-8 LANGUAGE=zh_CN:zh 2>/dev/null; then
+        warn "localectl 设置失败，尝试直接写入 $locale_file"
+        {
+            echo "LANG=zh_CN.UTF-8"
+            echo "LANGUAGE=zh_CN:zh"
+        } | sudo tee "$locale_file" >/dev/null
+    fi
+    # 部分系统的 localectl 只接受 LANG，这里补写 LANGUAGE
+    if ! grep -q '^LANGUAGE=' "$locale_file" 2>/dev/null; then
+        echo "LANGUAGE=zh_CN:zh" | sudo tee -a "$locale_file" >/dev/null
+    fi
 
     # 用户级 locale 也设置一下
     if [[ -f "$HOME/.config/locale.conf" ]]; then
-        echo "LANG=zh_CN.UTF-8" > "$HOME/.config/locale.conf"
+        {
+            echo "LANG=zh_CN.UTF-8"
+            echo "LANGUAGE=zh_CN:zh"
+        } > "$HOME/.config/locale.conf"
     fi
 
-    info "系统语言已设置为 zh_CN.UTF-8"
-    warn "请重新登录或执行 'source /etc/default/locale' 使设置生效"
+    # 中文 locale 必须配中文字体，否则界面中文显示为方框
+    info "确保中文字体（CJK）已安装 ..."
+    case "$PKG_MANAGER" in
+        apt)     pkg_install fonts-noto-cjk ;;
+        pacman)  pkg_install noto-fonts-cjk ;;
+        dnf)     pkg_install google-noto-sans-cjk-fonts ;;
+        zypper)  pkg_install noto-fonts-cjk ;;
+    esac
+
+    info "系统语言已设置为 zh_CN.UTF-8（含 LANGUAGE 与中文字体）"
+    warn "请重新登录使 locale 与字体设置生效"
 }
 
 # --- 家目录英文目录 ---
@@ -216,8 +184,28 @@ EOF
 
 # --- 中文输入法（fcitx5 + Rime 雾凇拼音） ---
 
+# 判断当前是否为 KDE Wayland 会话。
+# 从 SSH 运行时读不到会话环境变量，因此同时检查实际运行的合成器进程。
+is_kde_wayland_session() {
+    local desktop="${XDG_CURRENT_DESKTOP:-${DESKTOP_SESSION:-}}"
+    local session="${XDG_SESSION_TYPE:-}"
+
+    if [[ "$desktop" == *KDE* || "$desktop" == *Plasma* ]]; then
+        [[ "$session" == "wayland" || -n "${WAYLAND_DISPLAY:-}" ]] && return 0
+        [[ "$session" == "x11" ]] && return 1
+    fi
+    # SSH 无会话变量时，用 Wayland 合成器进程判断
+    pgrep -x kwin_wayland >/dev/null 2>&1 && return 0
+    return 1
+}
+
 init_input_method() {
     info "安装中文输入法：fcitx5 + Rime（雾凇拼音）"
+
+    if ! has_desktop_session; then
+        warn "未检测到图形桌面环境，跳过输入法安装（无桌面时安装 fcitx5 没有实际作用）"
+        return 0
+    fi
 
     # 1. 安装 fcitx5 框架与 Rime 插件
     case "$PKG_MANAGER" in
@@ -266,26 +254,35 @@ init_input_method() {
     cp -r "$tmp_dir/rime-ice-main/." "$rime_dir/"
     info "雾凇拼音配置已安装到 $rime_dir"
 
-    # 3. 输入法环境变量（GTK/Qt 应用走 fcitx）
-    local env_dir="$HOME/.config/environment.d"
-    mkdir -p "$env_dir"
-    cat > "$env_dir/input-method.conf" <<'EOF'
+    # 3. 输入法环境变量：
+    # KDE Wayland 下由 KWin 启动 Fcitx 并使用 Wayland 输入法前端，
+    # 再写 XIM 环境变量会与之重复，触发 Fcitx 的 Wayland 诊断提示。
+    # 其它桌面/X11 会话则仍需要这些变量。
+    if is_kde_wayland_session; then
+        info "检测到 KDE/Wayland 会话，跳过 X11 输入法环境变量"
+        info "请在 系统设置 → 虚拟键盘 中选择 Fcitx 5 并重新登录"
+        warn "若之前写过 input-method.conf / .xprofile 中的输入法变量，请删除以免重复"
+    else
+        local env_dir="$HOME/.config/environment.d"
+        mkdir -p "$env_dir"
+        cat > "$env_dir/input-method.conf" <<'EOF'
 GTK_IM_MODULE=fcitx
 QT_IM_MODULE=fcitx
 XMODIFIERS=@im=fcitx
 SDL_IM_MODULE=fcitx
 EOF
 
-    # X11 会话兜底（部分显示管理器不读 environment.d）
-    local xprofile="$HOME/.xprofile"
-    if ! grep -q "XMODIFIERS=@im=fcitx" "$xprofile" 2>/dev/null; then
-        cat >> "$xprofile" <<'EOF'
+        # X11 会话兜底（部分显示管理器不读 environment.d）
+        local xprofile="$HOME/.xprofile"
+        if ! grep -q "XMODIFIERS=@im=fcitx" "$xprofile" 2>/dev/null; then
+            cat >> "$xprofile" <<'EOF'
 
 # fcitx5 输入法环境变量
 export GTK_IM_MODULE=fcitx
 export QT_IM_MODULE=fcitx
 export XMODIFIERS=@im=fcitx
 EOF
+        fi
     fi
 
     info "输入法安装完成"
@@ -313,14 +310,7 @@ EOF
 
 run_system_task() {
     local task="$1"
-    step "系统设置: ${SYSTEM_TASK_DESC[$task]:-$task}"
-    local func_name="init_${task}"
-    if declare -f "$func_name" >/dev/null 2>&1; then
-        "$func_name"
-    else
-        error "未知的系统设置任务: $task"
-        return 1
-    fi
+    run_init_task_core "$task" "系统设置: ${SYSTEM_TASK_DESC[$task]:-$task}"
 }
 
 list_system_tasks() {
@@ -341,15 +331,15 @@ usage() {
 不带参数时进入交互式菜单；带任务名参数时直接执行（支持逗号或空格分隔）。
 
 可用任务:
-  terminal      终端透明度 80%，字体 JetBrainsMonoNerdFont
   locale        系统语言设置为中文（zh_CN.UTF-8）
   home_dirs     家目录下载等目录名设为英文
   input_method  中文输入法（fcitx5 + Rime 雾凇拼音）
+  sudo_proxy    配置 sudo 自动继承代理环境变量
 
 示例:
-  $0                  交互式选择
-  $0 terminal locale  直接执行指定任务
-  $0 --list           列出所有任务
+  $0                   交互式选择
+  $0 locale home_dirs  直接执行指定任务
+  $0 --list            列出所有任务
 EOF
 }
 

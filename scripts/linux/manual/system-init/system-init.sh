@@ -4,7 +4,7 @@
 #
 # 交互式选择要安装的软件和初始化任务，然后调用同目录的各子脚本完成执行：
 #   - install-software.sh  软件安装
-#   - setup-system.sh      系统设置（终端、语言、家目录）
+#   - setup-system.sh      系统设置（语言、家目录、输入法、sudo 代理）
 #   - setup-zshrc.sh       zshrc 初始化
 #   - setup-dev.sh         开发环境初始化
 #
@@ -38,15 +38,16 @@ source "$SCRIPT_DIR/setup-ssh.sh"
 
 # 主菜单任务列表（按显示顺序），执行时分发到对应子脚本的函数
 INIT_TASKS=(
-    "zshrc" "terminal" "locale" "home_dirs" "input_method" "ssh" "lazyvim" "rustup" "fnm"
+    "zshrc" "scripts_toolbox" "locale" "home_dirs" "input_method" "sudo_proxy" "ssh" "lazyvim" "rustup" "fnm"
 )
 
 declare -A INIT_DESC=(
     [zshrc]="初始化 ~/.zshrc 并设置 zsh 为默认 Shell"
-    [terminal]="终端透明度 80%，字体 JetBrainsMonoNerdFont"
+    [scripts_toolbox]="复制 scripts/cross-platform/auto 到 ~/.scripts-toolbox"
     [locale]="系统语言设置为中文（zh_CN.UTF-8）"
     [home_dirs]="家目录下载等目录名设为英文"
     [input_method]="中文输入法（fcitx5 + Rime 雾凇拼音）"
+    [sudo_proxy]="配置 sudo 自动继承代理环境变量"
     [ssh]="SSH 全局配置（连接复用与 Keepalive）"
     [lazyvim]="LazyVim 初始化 nvim 配置"
     [rustup]="rustup 安装最新 stable 工具链"
@@ -56,10 +57,11 @@ declare -A INIT_DESC=(
 # 任务 -> 所在脚本（用于展示分发关系）
 declare -A INIT_SCRIPT=(
     [zshrc]="setup-zshrc.sh"
-    [terminal]="setup-system.sh"
+    [scripts_toolbox]="setup-zshrc.sh"
     [locale]="setup-system.sh"
     [home_dirs]="setup-system.sh"
     [input_method]="setup-system.sh"
+    [sudo_proxy]="setup-system.sh"
     [ssh]="setup-ssh.sh"
     [lazyvim]="setup-dev.sh"
     [rustup]="setup-dev.sh"
@@ -68,14 +70,7 @@ declare -A INIT_SCRIPT=(
 
 run_init_task() {
     local task="$1"
-    step "初始化 ${INIT_DESC[$task]:-$task}"
-    local func_name="init_${task}"
-    if declare -f "$func_name" >/dev/null 2>&1; then
-        "$func_name"
-    else
-        error "未知的初始化任务: $task"
-        return 1
-    fi
+    run_init_task_core "$task" "初始化 ${INIT_DESC[$task]:-$task}"
 }
 
 # ============ 主流程 ============
@@ -104,7 +99,7 @@ Linux 系统初始化脚本（主入口）
 
 子脚本（均可单独运行，见各自 -h）：
   install-software.sh  软件安装
-  setup-system.sh      系统设置（终端、语言、家目录）
+  setup-system.sh      系统设置（语言、家目录、输入法、sudo 代理）
   setup-zshrc.sh       zshrc 初始化
   setup-dev.sh         开发环境初始化（lazyvim、rustup、fnm）
   setup-ssh.sh         SSH 配置（install / remove / status）
