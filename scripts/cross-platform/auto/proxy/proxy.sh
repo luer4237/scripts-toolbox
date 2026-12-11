@@ -11,6 +11,10 @@
 #
 # proxy set-env [host] [port] [noproxy]
 #   (Linux) 写入 /etc/environment 系统级代理，自动申请 root 权限
+#   参数均有默认值（host=127.0.0.1 port=7890 noproxy=localhost,127.0.0.1,::1,.local,.lan,192.168.0.0/16,10.0.0.0/8,172.16.0.0/12）
+#
+# proxy unset-env
+#   (Linux) 清除 /etc/environment 中的系统级代理配置
 #
 # proxy <host> [port] [noproxy]
 #   手动设置代理
@@ -31,7 +35,7 @@
 
 PROXY_HOST="127.0.0.1"
 PROXY_PORT="7890"
-PROXY_NOPROXY="localhost,127.0.0.1,::1,.local,.lan"
+PROXY_NOPROXY="localhost,127.0.0.1,::1,.local,.lan,192.168.0.0/16,10.0.0.0/8,172.16.0.0/12"
 
 
 # ==========================================
@@ -405,6 +409,7 @@ Cross-platform Proxy Manager
   proxy                                  根据系统/桌面代理同步当前 Shell
   proxy help                             查看本帮助
   proxy set-env [host] [port] [noproxy]  (Linux) 写入 /etc/environment 系统级代理
+  proxy unset-env                        (Linux) 清除 /etc/environment 中的系统代理
   proxy <host> [port] [noproxy]          手动设置当前 Shell 代理
   proxy_on [host] [port] [noproxy]       设置当前 Shell 代理
   proxy_off                              清除当前 Shell 代理
@@ -414,7 +419,7 @@ Cross-platform Proxy Manager
 默认配置:
   host    : 127.0.0.1
   port    : 7890
-  noproxy : localhost,127.0.0.1,::1,.local,.lan
+  noproxy : localhost,127.0.0.1,::1,.local,.lan,192.168.0.0/16,10.0.0.0/8,172.16.0.0/12
 
 说明:
   Linux 下如果 /etc/environment 已配置代理，proxy 会优先使用它并跳过桌面代理同步。
@@ -476,6 +481,36 @@ _proxy_env_configure_file() {
     mv "$tmp" "$file"
 }
 
+# 从文件中移除本脚本写入的所有代理变量行，保留其它内容。
+_proxy_env_remove_file() {
+    local file="$1"
+    local -a kept=()
+    local line key
+    if [[ -f "$file" ]]; then
+        while IFS= read -r line || [[ -n "$line" ]]; do
+            key="${line%%=*}"
+            key="${key#"${key%%[![:space:]]*}"}"
+            key="${key%"${key##*[![:space:]]}"}"
+            case "$key" in
+                http_proxy|https_proxy|all_proxy|HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|no_proxy|NO_PROXY)
+                    continue
+                    ;;
+            esac
+            kept+=("$line")
+        done < "$file"
+    fi
+
+    local tmp
+    tmp="${file}.proxy.$$"
+    : > "$tmp" || return 1
+    if ((${#kept[@]} > 0)); then
+        printf '%s\n' "${kept[@]}" > "$tmp" || { rm -f "$tmp"; return 1; }
+    fi
+    chmod --reference="$file" "$tmp" 2>/dev/null || chmod 644 "$tmp"
+    chown --reference="$file" "$tmp" 2>/dev/null || true
+    mv "$tmp" "$file"
+}
+
 
 proxy_set_env() {
     local host="${1:-$PROXY_HOST}"
@@ -518,7 +553,9 @@ proxy_set_env() {
     echo "NO_PROXY: $noproxy"
     echo ""
     echo "ℹ️ /etc/environment 通常在新登录会话或重启后生效。"
-    read -r -p "是否现在重启使变量生效？[y/N]: " reply
+    # read -p 是 bash 专有语法，zsh 下会被解析成 coprocess 报错；
+    # 'var?prompt' 形式 bash/zsh 均支持。
+    read -r "reply?是否现在重启使变量生效？[y/N]: "
     case "$reply" in
         y|Y|yes|YES|Yes)
             echo "🔄 正在重启系统 ..."
@@ -529,6 +566,35 @@ proxy_set_env() {
             ;;
     esac
 
+    return 0
+}
+
+# 清除 /etc/environment 中由 set-env 写入的系统级代理。
+proxy_unset_env() {
+    if [[ "$(_platform_name)" != "Linux" ]]; then
+        echo "⚠️ proxy unset-env 仅支持 Linux"
+        return 1
+    fi
+
+    if ! command -v sudo >/dev/null 2>&1; then
+        echo "⚠️ 未找到 sudo，无法修改 /etc/environment"
+        return 1
+    fi
+
+    local file="/etc/environment"
+    echo "🔐 正在申请 root 权限清除 $file 中的代理配置 ..."
+    if ! sudo -v; then
+        echo "⚠️ 未获取 root 权限，$file 未修改"
+        return 1
+    fi
+
+    if ! sudo bash -c "$(declare -f _proxy_env_remove_file); _proxy_env_remove_file '$file'"; then
+        echo "⚠️ 清除失败"
+        return 1
+    fi
+
+    echo "✅ 已从 $file 清除系统代理配置"
+    echo "ℹ️ /etc/environment 的变更通常在新登录会话或重启后生效。"
     return 0
 }
 
@@ -546,6 +612,11 @@ proxy() {
         set-env)
             shift
             proxy_set_env "$@"
+            return $?
+            ;;
+        unset-env)
+            shift
+            proxy_unset_env "$@"
             return $?
             ;;
     esac

@@ -27,6 +27,7 @@ source proxy.sh
 proxy
 proxy help
 proxy set-env [host] [port] [noproxy]
+proxy unset-env
 proxy <host> [port] [noproxy]
 proxy_on [host] [port] [noproxy]
 proxy_off
@@ -34,14 +35,14 @@ proxy_status
 proxy_desktop
 ```
 
-`proxy help` 查看脚本内建帮助。`proxy set-env` 仅用于 Linux，会通过 `sudo` 申请 root 权限，把代理变量写入 `/etc/environment`；写入完成后会询问是否重启使变量生效。
+`proxy help` 查看脚本内建帮助。`proxy set-env` 仅用于 Linux，会通过 `sudo` 申请 root 权限，把代理变量写入 `/etc/environment`；三个参数均有默认值，不传即用 `127.0.0.1:7890`（no_proxy 为 `localhost,127.0.0.1,::1,.local,.lan,192.168.0.0/16,10.0.0.0/8,172.16.0.0/12`）。写入完成后会询问是否重启使变量生效。`proxy unset-env` 用于清除 `/etc/environment` 中由该命令写入的代理变量，保留其它配置。
 
 默认代理配置：
 
 ```text
 地址：127.0.0.1
 端口：7890
-不代理：localhost,127.0.0.1,::1,.local,.lan
+不代理：localhost,127.0.0.1,::1,.local,.lan,192.168.0.0/16,10.0.0.0/8,172.16.0.0/12
 ```
 
 无参数执行 `proxy` 时，脚本会先检测当前系统：
@@ -63,4 +64,6 @@ proxy_desktop
 - `proxy set-env` 会替换 `/etc/environment` 中已有的代理变量行，并保留其他配置；写入前可能需要输入当前用户密码。
 - `proxy set-env` 写入成功后只是修改系统级环境变量文件，不会自动修改当前 Shell；按提示选择重启，或重新登录后再使用。
 - `proxy set-env` 的重启选项会执行 `sudo reboot`，确认前请保存其他工作。
+- `read -p` 已改用 bash/zsh 通用的 `read -r "var?prompt"` 写法，当前 Shell 为 zsh 时不会再出现 `no coprocess` 报错。
+- `proxy unset-env` 会移除 `/etc/environment` 中全部代理变量行（`http_proxy`/`https_proxy`/`all_proxy` 及大写与 `no_proxy`），其它配置行保留。
 - GNOME 的 PAC（自动代理）模式不会被转换为 Shell 代理变量。
